@@ -40,6 +40,8 @@ function parseAll(hrvTxt: string, rhrTxt: string, dailyTxt: string, sleepTxt: st
     if (steps) row.steps = parseInt(steps[1].replace(/,/g, ""), 10);
     const sleep = body.match(/Total:\s*(?:(\d+)h)?\s*(?:(\d+)min)?/i);
     if (sleep && (sleep[1] || sleep[2])) row.sleep_hours = Math.round(((parseInt(sleep[1] || "0", 10) * 60 + parseInt(sleep[2] || "0", 10)) / 60) * 100) / 100;
+    const avgHr = body.match(/Heart Rate:\s*Avg\s*(\d+)\s*bpm/i);
+    if (avgHr) row.avg_hr = parseInt(avgHr[1], 10);
     const stress = body.match(/Stress:\s*Avg\s*(\d+)/i);
     if (stress) row.stress = stress[1];
   }
@@ -68,25 +70,22 @@ async function run(request: Request) {
   try { token = await accessToken(); }
   catch (e) { return Response.json({ error: "coros_not_connected", detail: String(e) }, { status: 400 }); }
 
-  let hrvTxt = "", rhrTxt = "", dailyTxt = "";
-  try {
-    hrvTxt = await corosTool(token, "querySleepHrv", { days: 30 });
-    rhrTxt = await corosTool(token, "queryRestingHeartRate", { days: 30 });
-    dailyTxt = await corosTool(token, "queryDailyHealthData", { days: 30 });
-  } catch (e) {
-    return Response.json({ error: "coros_query_failed", detail: String(e) }, { status: 502 });
-  }
+  // Jedes Tool einzeln absichern: COROS benennt/entfernt MCP-Tools gelegentlich (Dez 2026:
+  // queryRestingHeartRate, querySleepData, queryAvgHeartRate, queryRecoveryStatus,
+  // queryFitnessAssessmentOverview, queryTrainingLoadAssessment entfallen → queryEvoLab).
+  const failed: string[] = [];
+  const safe = async (name: string, args: Record<string, unknown>) => {
+    try { return await corosTool(token, name, args); }
+    catch (e) { failed.push(name); console.error("[coros-sync]", name, String(e)); return ""; }
+  };
 
-  // Zusätzliche Metriken (optional — dürfen den Kern-Sync nicht abbrechen):
-  // Schlafphasen (Score/Tief/REM) und Tages-Durchschnitts-Herzfrequenz.
-  let sleepTxt = "", hrTxt = "";
-  try {
-    const now = new Date();
-    const ymd = (dt: Date) => `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, "0")}${String(dt.getDate()).padStart(2, "0")}`;
-    const start = new Date(now); start.setDate(start.getDate() - 30);
-    sleepTxt = await corosTool(token, "querySleepData", { startDate: ymd(start), endDate: ymd(now), days: 30 });
-    hrTxt = await corosTool(token, "queryAvgHeartRate", { days: 30 });
-  } catch { /* Zusatzdaten optional */ }
+  // Kern: Schritte, Aktiv-kcal, Ø-Puls (Tageswerte). Ohne die ist der Sync wertlos.
+  let dailyTxt = "";
+  try { dailyTxt = await corosTool(token, "queryDailyHealthData", { days: 30 }); }
+  catch (e) { return Response.json({ error: "coros_query_failed", detail: String(e) }, { status: 502 }); }
+  // Optional: Schlaf-HRV (max. 7 Tage) — Uhr wird nachts meist nicht getragen.
+  const hrvTxt = await safe("querySleepHrv", { days: 7 });
+  const rhrTxt = "", sleepTxt = "", hrTxt = "";
 
   const days = parseAll(hrvTxt, rhrTxt, dailyTxt, sleepTxt, hrTxt);
   const userId = process.env.HEALTH_SYNC_USER_ID!;
@@ -103,11 +102,9 @@ async function run(request: Request) {
   // Aktuelle Kennzahlen (Recovery, Fitness/VO2max, Rennprognosen) als Snapshot.
   let snapshotSaved = false;
   try {
-    const recTxt = await corosTool(token, "queryRecoveryStatus", {});
-    const fitTxt = await corosTool(token, "queryFitnessAssessmentOverview", {});
+    const fitTxt = await safe("queryEvoLab", { section: "overview" });
     const g = (txt: string, re: RegExp) => { const m = txt.match(re); return m ? m[1].trim() : null; };
-    const recPct = g(recTxt, /Recovery:\s*(\d+)\s*%/i);
-    const recovery = recPct ? { pct: parseInt(recPct, 10), level: g(recTxt, /Level:\s*([^\n]+)/i), full: g(recTxt, /Full Recovery:\s*([^\n]+)/i) } : null;
+    const recovery = null;
     const vo2 = g(fitTxt, /VO2max:\s*([\d.]+)/i);
     const fitness = {
       vo2max: vo2 ? Number(vo2) : null,
@@ -120,21 +117,27 @@ async function run(request: Request) {
     };
     let profile = null;
     try {
-      const uiTxt = await corosTool(token, "queryUserInfo", {});
+      const uiTxt = await safe("queryUserInfo", {});
       const bday = g(uiTxt, /Birthday:\s*(\d{4}-\d{2}-\d{2})/i);
       profile = { birthday: bday, height: g(uiTxt, /Height:\s*([\d.]+)/i), weight: g(uiTxt, /Weight:\s*([\d.]+)/i) };
     } catch { /* profil optional */ }
     // Trainingsbelastung (neuester Tag): Kurz-/Langzeit-Load + Ratio + Bewertung.
-    let load = null;
+    let load: unknown = null;
     try {
-      const loadTxt = await corosTool(token, "queryTrainingLoadAssessment", { days: 3 });
+      const loadTxt = await safe("queryEvoLab", { section: "trainingLoad", days: 3 });
       const st = g(loadTxt, /Short-Term Load:\s*(\d+)/i);
       if (st) load = { comment: g(loadTxt, /Comment:\s*([^\n]+)/i), short: parseInt(st, 10), long: parseInt(g(loadTxt, /Long-Term Load:\s*(\d+)/i) || "0", 10), ratio: g(loadTxt, /Load Ratio:\s*([\d.]+)/i) };
     } catch { /* Load optional */ }
+    // Fällt ein Tool aus, die letzten bekannten Werte behalten statt mit null zu überschreiben.
+    const { data: prevRow } = await supabase.from("coros_snapshot").select("data").eq("user_id", userId).maybeSingle();
+    const prev = (prevRow?.data || {}) as Record<string, unknown>;
+    if (fitness.vo2max == null && prev.fitness) Object.assign(fitness, prev.fitness);
+    if (!profile?.birthday && prev.profile) profile = prev.profile as typeof profile;
+    if (!load && prev.load) load = prev.load;
     const data = { recovery, fitness, profile, load, access_expires: a0?.access_expires ?? null, synced_at: Date.now() };
     await supabase.from("coros_snapshot").upsert({ user_id: userId, data, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
     snapshotSaved = true;
   } catch { /* Snapshot ist optional — Tagesdaten sind das Wichtige */ }
 
-  return Response.json({ ok: true, synced: rows.length, days: rows.map((r) => r.date), snapshot: snapshotSaved });
+  return Response.json({ ok: true, synced: rows.length, days: rows.map((r) => r.date), snapshot: snapshotSaved, failed });
 }

@@ -1566,7 +1566,10 @@ function SyncButton({ reload, onStatus }) {
       let r = null; try { r = await res.json(); } catch (e) { /* keine JSON-Antwort (z.B. Timeout-Seite) */ }
       if (res.ok && r && r.ok) { st = { text: "Mit Coros synchronisiert", tone: "ok" }; if (reload) await reload(); }
       else if (r && r.error === "coros_not_connected") st = { text: "Coros-Verbindung abgelaufen – tippen zum Erneuern", tone: "reauth" };
-      else st = { text: "Sync fehlgeschlagen (" + (res.status !== 200 ? "HTTP " + res.status : (r && r.error) || "?") + ")", tone: "err" };
+      else {
+        st = { text: r && r.error === "coros_query_failed" ? "COROS antwortet gerade nicht – später nochmal" : "Sync fehlgeschlagen (" + (res.status !== 200 ? "HTTP " + res.status : (r && r.error) || "?") + ")", tone: "err" };
+        reportClientInfo("coros-sync-failed", { status: res.status, error: r && r.error, detail: r && r.detail && String(r.detail).slice(0, 300) });
+      }
     } catch (e) {
       st = { text: e && e.name === "AbortError" ? "Zeitüberschreitung – nochmal versuchen" : "Netzwerkfehler – nochmal versuchen", tone: "err" };
     }
