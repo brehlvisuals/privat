@@ -1709,7 +1709,9 @@ function weekProgress(data, wk) {
     const hasLong = !!(g.long && g.unit === "km");
     const longBest = hasLong ? Math.max(0, ...list.map((x) => (x.kind === "act" ? x.a.km || 0 : x.kind === "log" ? x.v : 0))) : null;
     const longOk = !hasLong || longBest >= g.long;
-    return { g, list, val, longBest, longOk, hasLong, done: g.target > 0 && val >= g.target - 1e-9 && longOk };
+    // „Erreicht" am angezeigten (gerundeten) Wert messen — 1:59:43 h zeigt 2:00 und zählt dann auch.
+    const shown = g.unit === "h" ? Math.round(val * 60) / 60 : g.unit === "km" ? Math.round(val * 10) / 10 : Math.round(val);
+    return { g, list, val, longBest, longOk, hasLong, done: g.target > 0 && shown >= g.target - 1e-9 && longOk };
   });
 }
 
@@ -1806,7 +1808,7 @@ function WeekSheet({ data, commit, close }) {
     }
     return (
       <div key={(x.a && x.a.id) || (x.l && x.l.id) || (x.w && x.w.id) || (x.b && x.b.bike.id) || x.date + label} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 0", borderTop: "0.5px solid " + H.line, fontSize: 14 }}>
-        <span style={{ width: 58, color: H.sub, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{wdLabel(x.date)}</span>
+        <span style={{ width: 64, color: H.sub, flexShrink: 0, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{wdLabel(x.date)}</span>
         <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
         {val && <span style={{ color: H.sub, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{val}</span>}
         {extra}

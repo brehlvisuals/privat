@@ -160,6 +160,8 @@ async function run(request: Request) {
     const { data: prevRow } = await supabase.from("coros_snapshot").select("data").eq("user_id", userId).maybeSingle();
     const prev = (prevRow?.data || {}) as Record<string, unknown>;
     if (fitness.vo2max == null && prev.fitness) Object.assign(fitness, prev.fitness);
+    const pf = (prev.fitness || {}) as Record<string, string | null>;
+    if (!fitness.thresholdHr && pf.thresholdHr) fitness.thresholdHr = pf.thresholdHr; // nicht immer im Overview enthalten
     if (!profile?.birthday && prev.profile) profile = prev.profile as typeof profile;
     if (!load && prev.load) load = prev.load;
     // Aktivitäten der letzten 3 Wochen frisch holen, ältere aus dem alten Snapshot behalten (max. 1 Jahr).
