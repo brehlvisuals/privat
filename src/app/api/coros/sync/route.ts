@@ -48,6 +48,33 @@ function parseAll(hrvTxt: string, rhrTxt: string, dailyTxt: string, sleepTxt: st
   return days;
 }
 
+// Aktivitäten (querySportRecords) → kompakte Liste für die Wochenziele.
+type Act = { id: string; date: string; sport: string; type: string; name: string; start: number; end: number; km: number | null; min: number; hr: number | null; pace: number | null };
+const toMin = (t: string) => { const p = t.split(":").map((x) => parseInt(x, 10)); return p.length === 3 ? p[0] * 60 + p[1] + p[2] / 60 : p[0] + (p[1] || 0) / 60; };
+function parseActivities(txt: string): Act[] {
+  const out: Act[] = [];
+  for (const block of txt.split(/\n\s*\d+\.\s+/).slice(1)) {
+    const head = block.match(/^(.+?)\s+—\s+(\d{4}-\d{2}-\d{2})/);
+    const id = block.match(/LabelId:\s*(\d+)/);
+    if (!head || !id) continue;
+    const type = head[1].trim();
+    const sport = /swim/i.test(type) ? "swim" : /cycl|bike|ride|spin/i.test(type) ? "bike" : /run|jog/i.test(type) ? "run" : /strength|gym|weight/i.test(type) ? "strength" : "other";
+    const num = (re: RegExp) => { const m = block.match(re); return m ? m[1] : null; };
+    const dur = num(/Duration:\s*([\d:]+)/);
+    const km = num(/Distance:\s*([\d.]+)\s*km/i);
+    const pm = block.match(/Average Pace:\s*(\d+):(\d{2})/);
+    out.push({
+      id: id[1], date: head[2], sport, type,
+      name: (num(/Location:\s*([^\n]+)/) || type).trim(),
+      start: parseInt(num(/startTimestamp=(\d+)/) || "0", 10), end: parseInt(num(/endTimestamp=(\d+)/) || "0", 10),
+      km: km ? Number(km) : null, min: dur ? Math.round(toMin(dur) * 10) / 10 : 0,
+      hr: num(/Avg HR:\s*(\d+)/) ? parseInt(num(/Avg HR:\s*(\d+)/)!, 10) : null,
+      pace: pm ? parseInt(pm[1], 10) * 60 + parseInt(pm[2], 10) : null,
+    });
+  }
+  return out;
+}
+
 export async function POST(request: Request) { return run(request); }
 export async function GET(request: Request) { return run(request); }
 
@@ -114,6 +141,7 @@ async function run(request: Request) {
       pred10k: g(fitTxt, /10\s*km Prediction:\s*([^\n]+)/i),
       predHM: g(fitTxt, /Half Marathon Prediction:\s*([^\n]+)/i),
       predM: g(fitTxt, /(?<!Half )Marathon Prediction:\s*([^\n]+)/i),
+      thresholdHr: g(fitTxt, /Threshold HR:\s*(\d+)/i),
     };
     let profile = null;
     try {
@@ -134,7 +162,19 @@ async function run(request: Request) {
     if (fitness.vo2max == null && prev.fitness) Object.assign(fitness, prev.fitness);
     if (!profile?.birthday && prev.profile) profile = prev.profile as typeof profile;
     if (!load && prev.load) load = prev.load;
-    const data = { recovery, fitness, profile, load, access_expires: a0?.access_expires ?? null, synced_at: Date.now() };
+    // Aktivitäten der letzten 3 Wochen frisch holen, ältere aus dem alten Snapshot behalten (max. 1 Jahr).
+    const ymd = (dt: Date) => `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, "0")}${String(dt.getDate()).padStart(2, "0")}`;
+    const from = new Date(); from.setDate(from.getDate() - 21);
+    const actTxt = await safe("querySportRecords", { startDate: ymd(from), endDate: ymd(new Date()), limit: 200 });
+    const fresh = actTxt ? parseActivities(actTxt) : null;
+    const prevActs = (Array.isArray(prev.activities) ? prev.activities : []) as Act[];
+    let activities = prevActs;
+    if (fresh) {
+      const cut = from.toISOString().slice(0, 10), keep = new Date(); keep.setDate(keep.getDate() - 366);
+      const keepIso = keep.toISOString().slice(0, 10);
+      activities = [...fresh, ...prevActs.filter((a) => a.date < cut && a.date >= keepIso && !fresh.some((f) => f.id === a.id))].sort((a, b) => b.start - a.start);
+    }
+    const data = { recovery, fitness, profile, load, activities, access_expires: a0?.access_expires ?? null, synced_at: Date.now() };
     await supabase.from("coros_snapshot").upsert({ user_id: userId, data, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
     snapshotSaved = true;
   } catch { /* Snapshot ist optional — Tagesdaten sind das Wichtige */ }

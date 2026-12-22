@@ -291,6 +291,18 @@ function buildCoachContext(data) {
     if (co.load) L.push("Trainingsbelastung: " + num(co.load.comment) + " — Kurzzeit-Load " + num(co.load.short) + ", Langzeit-Load " + num(co.load.long) + ", Ratio " + num(co.load.ratio) + ".");
   }
 
+  // Wochenziele (aktuelle Woche) inkl. Einheiten.
+  try {
+    const wk = weekOf(todayL());
+    const wp = weekProgress(data, wk);
+    if (wp.length) {
+      L.push("\n== WOCHENZIELE (" + fmtRange(wk) + ", Stand heute) ==");
+      L.push(wp.map((it) => "- " + it.g.name + ": " + fmtGoal(it.val, it.g.unit) + " / " + fmtGoal(it.g.target, it.g.unit) + unitSfx(it.g.unit) + (it.hasLong ? " (lange Einheit " + num1(it.longBest || 0) + "/" + it.g.long + " km)" : "") + (it.done ? " ✓ erreicht" : "")).join("\n"));
+    }
+    const acts = ((data.coros || {}).activities || []).filter((a) => a.date >= addDays(todayL(), -13));
+    if (acts.length) { L.push("COROS-Einheiten letzte 14 Tage:"); L.push(acts.map((a) => a.date + " " + a.type + (a.km != null ? " " + a.km + " km" : "") + " " + Math.round(a.min) + " min" + (a.hr ? " Ø" + a.hr + " bpm" : "") + (a.sport === "run" && isTempo(a, data) ? " [Tempo]" : "")).join("\n")); }
+  } catch (e) { /* Wochenziele optional */ }
+
   // Tages-Metriken der letzten 21 Tage
   L.push("\n== AKTIVITÄT je Tag (Aktiv-kcal / Schritte, Coros) ==");
   const dayLines = [];
@@ -1553,10 +1565,17 @@ function Macro({ label, v, t, color }) { const pct = Math.min(100, (v / t) * 100
 
 /* ================= HOME ================= */
 // Coros-Sync als kompakte Kapsel (Toolbar-Stil); Status meldet die Übersicht.
-function SyncButton({ reload, onStatus }) {
+function SyncButton({ reload, onStatus, last }) {
   const [busy, setBusy] = useState(false);
-  const go = async () => {
-    if (busy) return; setBusy(true); onStatus && onStatus(null);
+  // Beim Öffnen automatisch (leise) synchronisieren, wenn der letzte Sync > 30 min her ist
+  // — damit Wochenziele & Aktivität ohne Knopfdruck aktuell sind.
+  const autoDone = useRef(false);
+  useEffect(() => {
+    if (autoDone.current) return; autoDone.current = true;
+    if (!last || Date.now() - last > 30 * 60 * 1000) go(true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const go = async (silent) => {
+    if (busy) return; setBusy(true); if (!silent) onStatus && onStatus(null);
     let st;
     try {
       const ctrl = new AbortController();
@@ -1573,11 +1592,13 @@ function SyncButton({ reload, onStatus }) {
     } catch (e) {
       st = { text: e && e.name === "AbortError" ? "Zeitüberschreitung – nochmal versuchen" : "Netzwerkfehler – nochmal versuchen", tone: "err" };
     }
-    setBusy(false); onStatus && onStatus(st);
+    setBusy(false);
+    if (silent && st.tone !== "reauth") return; // Auto-Sync: keine Meldung (Fehler nur beim manuellen Sync)
+    onStatus && onStatus(st);
     if (st.tone === "ok") setTimeout(() => onStatus && onStatus(null), 3500);
   };
   return (
-    <button onClick={go} disabled={busy} className="press" aria-label="Mit Coros synchronisieren" style={{ all: "unset", cursor: busy ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 12px", borderRadius: 999, background: H.bg2, color: H.blue, fontSize: 15, fontWeight: 600 }}>
+    <button onClick={() => go(false)} disabled={busy} className="press" aria-label="Mit Coros synchronisieren" style={{ all: "unset", cursor: busy ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 12px", borderRadius: 999, background: H.bg2, color: H.blue, fontSize: 15, fontWeight: 600 }}>
       <RefreshCw size={15} strokeWidth={2.4} className={busy ? "spin" : ""} /> {busy ? "Sync …" : "Sync"}
     </button>
   );
@@ -1605,7 +1626,305 @@ const RingRow = ({ label, col, v, t, unit }) => (
 );
 const LOAD_DE = { optimized: "Optimal", optimal: "Optimal", maintaining: "Erhaltend", recovery: "Erholung", overreaching: "Hoch", high: "Hoch", detraining: "Zu wenig", low: "Niedrig" };
 
-function Home({ data, reload, goTrain }) {
+/* ================= WOCHENZIELE ================= */
+// Jedes Ziel hat eine Quelle (src), aus der der Fortschritt automatisch kommt:
+// COROS-Aktivitäten (Rad/Laufen/Schwimmen/Tempo/Brick), das eigene Trainings-Log
+// (Gym) oder manuelles Abhaken. Manuelle Einträge (weekLog) zählen bei jedem Ziel mit.
+const GOAL_SRC = {
+  bike: { l: "Rad (COROS)", units: ["km", "h", "x"], long: true },
+  run: { l: "Laufen (COROS)", units: ["km", "h", "x"], long: true },
+  swim: { l: "Schwimmen (COROS)", units: ["h", "km", "x"] },
+  tempo: { l: "Tempo-Lauf (COROS)", units: ["x"] },
+  brick: { l: "Brick Rad → Laufen (COROS)", units: ["x"] },
+  legs: { l: "Gym Beine (Trainings-Log)", units: ["x"] },
+  upper: { l: "Gym Oberkörper (Trainings-Log)", units: ["x"] },
+  gym: { l: "Gym gesamt (Trainings-Log)", units: ["x"] },
+  manual: { l: "Manuell abhaken", units: ["x", "h"] },
+};
+const UNIT_L = { km: "km", h: "Std.", x: "Einheiten" };
+const DEFAULT_GOALS = [
+  { id: "g_bike", name: "Rad", src: "bike", unit: "km", target: 120, long: 70 },
+  { id: "g_run", name: "Laufen", src: "run", unit: "km", target: 50, long: 21 },
+  { id: "g_tempo", name: "Laufen Temposession", src: "tempo", unit: "x", target: 1 },
+  { id: "g_swim", name: "Schwimmen", src: "swim", unit: "h", target: 2 },
+  { id: "g_brick", name: "Brick (Rad → Laufen)", src: "brick", unit: "x", target: 2 },
+  { id: "g_mob", name: "Mobility/Core", src: "manual", unit: "x", target: 3, note: "à 20 min" },
+  { id: "g_home", name: "Home Workout", src: "manual", unit: "x", target: 2, note: "20–30 min" },
+  { id: "g_legs", name: "Gym Legs", src: "legs", unit: "x", target: 1 },
+  { id: "g_upper", name: "Gym Oberkörper", src: "upper", unit: "x", target: 2 },
+];
+const goalsOf = (data) => (data.settings && Array.isArray(data.settings.weekGoals) ? data.settings.weekGoals : DEFAULT_GOALS);
+const pad2 = (n) => String(n).padStart(2, "0");
+const ymdL = (d) => d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); // lokales Datum (nicht UTC)
+const todayL = () => ymdL(new Date());
+const addDays = (ds, n) => { const d = new Date(ds + "T12:00:00"); d.setDate(d.getDate() + n); return ymdL(d); };
+const weekOf = (ds) => { const d = new Date(ds + "T12:00:00"); const start = addDays(ds, -((d.getDay() + 6) % 7)); return { start, end: addDays(start, 6) }; };
+const WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const wdLabel = (ds) => { const d = new Date(ds + "T12:00:00"); return WD[(d.getDay() + 6) % 7] + " " + d.getDate() + "." + (d.getMonth() + 1) + "."; };
+const fmtRange = (w) => { const a = new Date(w.start + "T12:00:00"), b = new Date(w.end + "T12:00:00"); return a.getDate() + "." + (a.getMonth() !== b.getMonth() ? a.getMonth() + 1 + "." : "") + " – " + b.getDate() + "." + (b.getMonth() + 1) + "."; };
+const num1 = (v) => (Math.round(v * 10) / 10).toLocaleString("de-DE");
+const hm = (h) => { const m = Math.round(h * 60); return Math.floor(m / 60) + ":" + pad2(m % 60); };
+const fmtGoal = (v, unit) => (unit === "km" ? num1(v) : unit === "h" ? hm(v) : String(Math.round(v)));
+const unitSfx = (unit) => (unit === "km" ? " km" : unit === "h" ? " h" : "");
+const parseNum = (v) => { const n = parseFloat(String(v == null ? "" : v).replace(",", ".")); return isFinite(n) ? n : null; };
+
+// Tempo-Lauf: manuelle Markierung > Name („Tempo", „Intervall" …) > Pace/Puls nahe Schwelle.
+const TEMPO_RE = /tempo|intervall|interval|schwelle|threshold|fartlek/i;
+const paceSec = (s) => { const m = String(s || "").match(/(\d+):(\d{2})/); return m ? +m[1] * 60 + +m[2] : null; };
+const isTempo = (a, data) => {
+  const mark = (data.tempoMarks || {})[a.id];
+  if (mark === true || mark === false) return mark;
+  if (TEMPO_RE.test(a.name || "")) return true;
+  if (a.km != null && a.km < 3) return false;
+  const fit = (data.coros || {}).fitness || {};
+  const tp = paceSec(fit.threshold), thr = Number(fit.thresholdHr) || null;
+  return !!((tp && a.pace && a.pace <= tp + 15) || (thr && a.hr && a.hr >= thr * 0.9));
+};
+// Brick: Lauf startet spätestens 30 min nach Ende einer Radeinheit.
+const bricksOf = (acts) => {
+  const out = [];
+  for (const b of acts.filter((a) => a.sport === "bike")) {
+    const r = acts.find((x) => x.sport === "run" && x.start >= b.end - 120 && x.start - b.end <= 1800 && !out.some((o) => o.run.id === x.id));
+    if (r) out.push({ bike: b, run: r, date: b.date });
+  }
+  return out;
+};
+const isLegs = (w) => /leg|bein|lower|unterk/i.test(w.name || "");
+
+function weekProgress(data, wk) {
+  const acts = ((data.coros || {}).activities || []).filter((a) => a.date >= wk.start && a.date <= wk.end);
+  const wos = (data.workouts || []).filter((w) => w.date >= wk.start && w.date <= wk.end);
+  const logs = (data.weekLog || []).filter((l) => l.date >= wk.start && l.date <= wk.end);
+  const bricks = bricksOf(acts);
+  return goalsOf(data).map((g) => {
+    const per = (a) => (g.unit === "km" ? a.km || 0 : g.unit === "h" ? (a.min || 0) / 60 : 1);
+    let list = [];
+    if (g.src === "run" || g.src === "bike" || g.src === "swim") list = acts.filter((a) => a.sport === g.src).map((a) => ({ kind: "act", a, date: a.date, v: per(a) }));
+    else if (g.src === "tempo") list = acts.filter((a) => a.sport === "run" && isTempo(a, data)).map((a) => ({ kind: "act", a, date: a.date, v: per(a) }));
+    else if (g.src === "brick") list = bricks.map((b) => ({ kind: "brick", b, date: b.date, v: g.unit === "h" ? (b.bike.min + b.run.min) / 60 : 1 }));
+    else if (g.src === "legs" || g.src === "upper" || g.src === "gym") list = wos.filter((w) => g.src === "gym" || (g.src === "legs") === isLegs(w)).map((w) => ({ kind: "wo", w, date: w.date, v: g.unit === "h" ? (w.durationMin || 0) / 60 : 1 }));
+    list = list.concat(logs.filter((l) => l.g === g.id).map((l) => ({ kind: "log", l, date: l.date, v: Number(l.v) || 0 })));
+    list.sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0));
+    const val = list.reduce((s, x) => s + x.v, 0);
+    const hasLong = !!(g.long && g.unit === "km");
+    const longBest = hasLong ? Math.max(0, ...list.map((x) => (x.kind === "act" ? x.a.km || 0 : x.kind === "log" ? x.v : 0))) : null;
+    const longOk = !hasLong || longBest >= g.long;
+    return { g, list, val, longBest, longOk, hasLong, done: g.target > 0 && val >= g.target - 1e-9 && longOk };
+  });
+}
+
+// Eine Ziel-Zeile: Name, Fortschritt „x / y", Balken; optional Schnell-Abhaken (+).
+function GoalRow({ it, onAdd, onClick, last }) {
+  const { g, val, done, longBest, longOk, hasLong } = it;
+  const pct = g.target ? Math.min(100, (val / g.target) * 100) : 0;
+  const sub = [hasLong ? "Lang: " + num1(longBest || 0) + " / " + g.long + " km" + (longOk ? " ✓" : "") : null, g.note || null].filter(Boolean).join(" · ");
+  return (
+    <div onClick={onClick} style={{ padding: "11px 0", borderBottom: last ? "none" : "0.5px solid " + H.line, cursor: onClick ? "pointer" : "default" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 7 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.name}</span>
+            {done && <CheckCircle2 size={15} color={H.up} style={{ flexShrink: 0 }} />}
+          </div>
+          {sub && <div style={{ fontSize: 12.5, color: hasLong && longOk ? H.up : H.sub, marginTop: 1 }}>{sub}</div>}
+        </div>
+        <div style={{ fontFamily: H.round, fontVariantNumeric: "tabular-nums", fontSize: 15, fontWeight: 600, color: done ? H.up : H.text, whiteSpace: "nowrap" }}>
+          {fmtGoal(val, g.unit)}<span style={{ color: H.sub }}> / {fmtGoal(g.target, g.unit)}{unitSfx(g.unit)}</span>
+        </div>
+        {onAdd && (
+          <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="press" aria-label={g.name + " abhaken"} style={{ ...iconBtn, width: 30, height: 30, borderRadius: 15, color: H.blue, flexShrink: 0 }}>
+            <Plus size={17} strokeWidth={2.6} />
+          </button>
+        )}
+      </div>
+      <Bar pct={pct} color={done ? H.up : H.blue} />
+    </div>
+  );
+}
+
+// Karte auf der Übersicht: aktuelle Woche.
+function WeekGoals({ data, commit }) {
+  const [open, setOpen] = useState(false);
+  const t = todayL(), wk = weekOf(t);
+  const items = weekProgress(data, wk);
+  const done = items.filter((i) => i.done).length;
+  const left = Math.round((new Date(wk.end + "T12:00:00") - new Date(t + "T12:00:00")) / 864e5);
+  const quick = (g) => commit({ ...data, weekLog: [...(data.weekLog || []), { id: mkid(), g: g.id, date: t, v: 1 }] });
+  return (
+    <>
+      <Card style={{ padding: "12px 16px 6px" }}>
+        <div onClick={() => setOpen(true)} className="press" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", paddingBottom: 4 }}>
+          <div style={{ flex: 1, fontSize: 13, color: H.sub, fontWeight: 600 }}>
+            <span style={{ color: done === items.length && items.length ? H.up : H.text }}>{done} von {items.length} erreicht</span> · {left === 0 ? "letzter Tag" : "noch " + left + " Tag" + (left === 1 ? "" : "e")}
+          </div>
+          <span style={{ fontSize: 13, color: H.blue, fontWeight: 600, display: "inline-flex", alignItems: "center" }}>Details<ChevronRight size={15} /></span>
+        </div>
+        {items.length ? items.map((it, i) => (
+          <GoalRow key={it.g.id} it={it} last={i === items.length - 1} onClick={() => setOpen(true)} onAdd={it.g.src === "manual" && it.g.unit === "x" ? () => quick(it.g) : null} />
+        )) : <div style={{ fontSize: 15, color: H.sub, padding: "8px 0 12px" }}>Keine Ziele — unter „Details" anlegen.</div>}
+      </Card>
+      {open && <WeekSheet data={data} commit={commit} close={() => setOpen(false)} />}
+    </>
+  );
+}
+
+// Detail-Sheet: Woche wählen, Einheiten je Ziel, Tempo markieren, manuell nachtragen, Ziele bearbeiten.
+function WeekSheet({ data, commit, close }) {
+  const [ws, setWs] = useState(weekOf(todayL()).start);
+  const [edit, setEdit] = useState(false);
+  const [adding, setAdding] = useState(null); // goal id
+  const wk = { start: ws, end: addDays(ws, 6) };
+  const isCur = ws === weekOf(todayL()).start;
+  const items = weekProgress(data, wk);
+  const done = items.filter((i) => i.done).length;
+  const delLog = (id) => commit({ ...data, weekLog: (data.weekLog || []).filter((l) => l.id !== id) });
+  const toggleTempo = (a) => commit({ ...data, tempoMarks: { ...(data.tempoMarks || {}), [a.id]: !isTempo(a, data) } });
+
+  if (edit) return (
+    <Sheet title="Ziele bearbeiten" close={() => setEdit(false)} full>
+      <GoalEditor goals={goalsOf(data)} onSave={(g) => { commit({ ...data, settings: { ...data.settings, weekGoals: g } }); setEdit(false); }} />
+    </Sheet>
+  );
+
+  const entryLine = (x, g) => {
+    let label, val = null, extra = null;
+    if (x.kind === "act") {
+      const a = x.a;
+      label = a.name || a.type;
+      val = [a.km != null && a.sport !== "strength" ? num1(a.km) + " km" : null, Math.round(a.min) + " min"].filter(Boolean).join(" · ");
+      if (a.sport === "run") {
+        const on = isTempo(a, data);
+        extra = <button onClick={() => toggleTempo(a)} className="press" style={{ all: "unset", cursor: "pointer", fontSize: 12, fontWeight: 600, padding: "3px 9px", borderRadius: 999, background: on ? "rgba(255,159,10,0.2)" : H.bg2, color: on ? H.amber : H.sub, flexShrink: 0 }}>{on ? "Tempo ✓" : "Tempo?"}</button>;
+      }
+    } else if (x.kind === "brick") {
+      label = "Rad " + num1(x.b.bike.km || 0) + " km → Lauf " + num1(x.b.run.km || 0) + " km";
+    } else if (x.kind === "wo") {
+      label = x.w.name; val = (x.w.durationMin || 0) + " min";
+    } else {
+      label = "Manuell"; val = g.unit === "x" ? null : fmtGoal(x.v, g.unit) + unitSfx(g.unit);
+      extra = <button onClick={() => delLog(x.l.id)} className="press" aria-label="Eintrag löschen" style={{ all: "unset", cursor: "pointer", color: H.faint, display: "grid", placeItems: "center", width: 26, height: 26, flexShrink: 0 }}><X size={16} /></button>;
+    }
+    return (
+      <div key={(x.a && x.a.id) || (x.l && x.l.id) || (x.w && x.w.id) || (x.b && x.b.bike.id) || x.date + label} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 0", borderTop: "0.5px solid " + H.line, fontSize: 14 }}>
+        <span style={{ width: 58, color: H.sub, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{wdLabel(x.date)}</span>
+        <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+        {val && <span style={{ color: H.sub, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{val}</span>}
+        {extra}
+      </div>
+    );
+  };
+
+  return (
+    <Sheet title="Wochenziele" close={close} full>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, flexShrink: 0 }}>
+        <button onClick={() => setWs(addDays(ws, -7))} className="press" aria-label="Vorherige Woche" style={navBtn}><ChevronLeft size={24} /></button>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ fontSize: 16, fontWeight: 600 }}>{isCur ? "Diese Woche" : fmtRange(wk)}</div>
+          <div style={{ fontSize: 13, color: done === items.length && items.length ? H.up : H.sub }}>{isCur ? fmtRange(wk) + " · " : ""}{done} von {items.length} erreicht</div>
+        </div>
+        <button onClick={() => !isCur && setWs(addDays(ws, 7))} className="press" aria-label="Nächste Woche" style={{ ...navBtn, opacity: isCur ? 0.3 : 1 }}><ChevronRight size={24} /></button>
+      </div>
+      <div className="scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "0 -4px", padding: "0 4px" }}>
+        {items.map((it) => (
+          <Card key={it.g.id} style={{ marginBottom: 10, padding: "4px 14px 8px" }}>
+            <GoalRow it={it} last />
+            {it.list.map((x) => entryLine(x, it.g))}
+            {adding === it.g.id
+              ? <AddEntry goal={it.g} wk={wk} onAdd={(e) => { commit({ ...data, weekLog: [...(data.weekLog || []), { id: mkid(), g: it.g.id, ...e }] }); setAdding(null); }} cancel={() => setAdding(null)} />
+              : <button onClick={() => setAdding(it.g.id)} className="press" style={{ all: "unset", cursor: "pointer", display: "block", padding: "8px 0 2px", fontSize: 14, fontWeight: 600, color: H.blue }}>+ Manuell eintragen</button>}
+          </Card>
+        ))}
+        <div style={{ fontSize: 12.5, color: H.faint, lineHeight: 1.45, margin: "6px 4px 14px" }}>
+          Rad, Laufen, Schwimmen, Brick und Tempo kommen automatisch aus COROS (beim Öffnen der App bzw. per Sync). Brick = Lauf startet max. 30 min nach dem Rad. Tempo erkennt die App am Namen („Tempo", „Intervall" …) oder an Pace/Puls nahe der Schwelle — sonst beim Lauf auf „Tempo?" tippen. Gym zählt aus deinem Trainings-Log (Name mit „Leg"/„Bein" = Beine).
+        </div>
+        <button onClick={() => setEdit(true)} style={{ ...primaryBtn, background: H.bg2, color: H.blue, marginBottom: 8 }}>Ziele bearbeiten</button>
+      </div>
+    </Sheet>
+  );
+}
+
+// Manueller Eintrag: Tag der Woche + (bei km/h) Menge.
+function AddEntry({ goal, wk, onAdd, cancel }) {
+  const t = todayL();
+  const [date, setDate] = useState(t >= wk.start && t <= wk.end ? t : wk.end);
+  const [v, setV] = useState("");
+  const needsV = goal.unit !== "x";
+  const val = needsV ? parseNum(v) : 1;
+  const days = Array.from({ length: 7 }, (_, i) => addDays(wk.start, i)).filter((d) => d <= t);
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 0 4px", borderTop: "0.5px solid " + H.line }}>
+      <select value={date} onChange={(e) => setDate(e.target.value)} style={{ ...sheetInput, width: "auto", flex: needsV ? "0 0 auto" : 1, padding: "8px 10px", fontSize: 15 }}>
+        {days.map((d) => <option key={d} value={d}>{wdLabel(d)}</option>)}
+      </select>
+      {needsV && <input value={v} onChange={(e) => setV(e.target.value)} inputMode="decimal" placeholder={goal.unit === "km" ? "km" : "Std. (z.B. 0,5)"} style={{ ...sheetInput, flex: 1, minWidth: 0, padding: "8px 10px", fontSize: 15 }} />}
+      <button onClick={() => val > 0 && onAdd({ date, v: val })} disabled={!(val > 0)} className="press" style={{ all: "unset", cursor: "pointer", padding: "8px 12px", borderRadius: 10, background: H.blue, color: "#fff", fontSize: 14, fontWeight: 600, opacity: val > 0 ? 1 : 0.4 }}>Hinzufügen</button>
+      <button onClick={cancel} className="press" aria-label="Abbrechen" style={{ all: "unset", cursor: "pointer", color: H.faint, display: "grid", placeItems: "center", width: 26, height: 26 }}><X size={16} /></button>
+    </div>
+  );
+}
+
+// Ziele anlegen/ändern/löschen — komplett in der App, ohne Code.
+function GoalEditor({ goals, onSave }) {
+  const [list, setList] = useState(goals.map((g) => ({ ...g, target: String(g.target).replace(".", ","), long: g.long != null ? String(g.long).replace(".", ",") : "" })));
+  const [newSrc, setNewSrc] = useState("manual");
+  const upd = (i, p) => setList((l) => l.map((g, j) => (j === i ? { ...g, ...p } : g)));
+  const move = (i, d) => setList((l) => { const n = [...l]; const j = i + d; if (j < 0 || j >= n.length) return l; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  const add = () => { const s = GOAL_SRC[newSrc]; setList((l) => [...l, { id: "g" + mkid(), name: s.l.replace(/\s*\(.*\)$/, ""), src: newSrc, unit: s.units[0], target: "1", long: "" }]); };
+  const save = () => onSave(list.filter((g) => g.name.trim()).map((g) => {
+    const out = { id: g.id, name: g.name.trim(), src: g.src, unit: g.unit, target: parseNum(g.target) || 0 };
+    const lg = parseNum(g.long); if (lg && g.unit === "km" && GOAL_SRC[g.src] && GOAL_SRC[g.src].long) out.long = lg;
+    if (g.note && g.note.trim()) out.note = g.note.trim();
+    return out;
+  }));
+  const small = { ...sheetInput, padding: "9px 11px", fontSize: 15 };
+  return (
+    <>
+      <div className="scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "0 -4px", padding: "0 4px" }}>
+        {list.map((g, i) => {
+          const s = GOAL_SRC[g.src] || GOAL_SRC.manual;
+          return (
+            <Card key={g.id} style={{ marginBottom: 10, padding: 12 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+                <input value={g.name} onChange={(e) => upd(i, { name: e.target.value })} placeholder="Name" style={{ ...small, flex: 1, minWidth: 0, fontWeight: 600 }} />
+                <button onClick={() => move(i, -1)} className="press" aria-label="Nach oben" style={{ ...iconBtn, width: 32, height: 32, color: H.sub, opacity: i ? 1 : 0.3 }}><ChevronLeft size={16} style={{ transform: "rotate(90deg)" }} /></button>
+                <button onClick={() => setList((l) => l.filter((_, j) => j !== i))} className="press" aria-label="Ziel löschen" style={{ ...iconBtn, width: 32, height: 32, color: H.down }}><Trash2 size={15} /></button>
+              </div>
+              <div style={{ fontSize: 12, color: H.faint, margin: "0 2px 8px" }}>Quelle: {s.l}</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontSize: 14, color: H.sub, flexShrink: 0 }}>Mind.</span>
+                <input value={g.target} onChange={(e) => upd(i, { target: e.target.value })} inputMode="decimal" style={{ ...small, width: 74, flexShrink: 0, textAlign: "center" }} />
+                {s.units.length > 1
+                  ? <div style={{ flex: 1, minWidth: 0 }}><Segmented value={g.unit} onChange={(u) => upd(i, { unit: u })} items={s.units.map((u) => [u, UNIT_L[u]])} /></div>
+                  : <span style={{ fontSize: 14, color: H.sub }}>{UNIT_L[g.unit]} / Woche</span>}
+              </div>
+              {s.long && g.unit === "km" && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: s.units.length > 1 ? -6 : 8 }}>
+                  <span style={{ fontSize: 14, color: H.sub, flexShrink: 0 }}>davon 1× lang ab</span>
+                  <input value={g.long} onChange={(e) => upd(i, { long: e.target.value })} inputMode="decimal" placeholder="—" style={{ ...small, width: 74, textAlign: "center" }} />
+                  <span style={{ fontSize: 14, color: H.sub }}>km</span>
+                </div>
+              )}
+              <input value={g.note || ""} onChange={(e) => upd(i, { note: e.target.value })} placeholder="Notiz (optional, z.B. à 20 min)" style={{ ...small, marginTop: 8, fontSize: 14 }} />
+            </Card>
+          );
+        })}
+        <Card style={{ marginBottom: 10, padding: 12 }}>
+          <div style={{ fontSize: 13, color: H.sub, fontWeight: 600, marginBottom: 8 }}>Neues Ziel</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <select value={newSrc} onChange={(e) => setNewSrc(e.target.value)} style={{ ...small, flex: 1, minWidth: 0 }}>
+              {Object.entries(GOAL_SRC).map(([k, s]) => <option key={k} value={k}>{s.l}</option>)}
+            </select>
+            <button onClick={add} className="press" style={{ all: "unset", cursor: "pointer", padding: "0 14px", borderRadius: 10, background: H.blueSoft, color: H.blue, fontWeight: 600, fontSize: 15, display: "grid", placeItems: "center" }}>Hinzufügen</button>
+          </div>
+        </Card>
+        <button onClick={() => setList(DEFAULT_GOALS.map((g) => ({ ...g, target: String(g.target).replace(".", ","), long: g.long != null ? String(g.long) : "" })))} className="press" style={{ all: "unset", cursor: "pointer", display: "block", margin: "4px auto 14px", fontSize: 14, color: H.sub }}>Auf Standard-Ziele zurücksetzen</button>
+      </div>
+      <button onClick={save} style={{ ...primaryBtn, marginTop: 10, flexShrink: 0 }}>Speichern</button>
+    </>
+  );
+}
+
+function Home({ data, commit, reload, goTrain }) {
   const set = data.settings; const ctx = data.context[today] || {}; const nut = data.nutrition[today] || emptyDay();
   const eaten = [].concat(...MEALS.map(([k]) => nut[k] || [])).reduce((a, m) => ({ p: a.p + m.p, k: a.k + m.k }), { p: 0, k: 0 });
   const act = actOf(data, today);
@@ -1635,7 +1954,7 @@ function Home({ data, reload, goTrain }) {
       <div style={{ height: 14 }} />
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: H.sub, textTransform: "uppercase", letterSpacing: "0.02em" }}>{dateStr}</div>
-        <SyncButton reload={reload} onStatus={setStatus} />
+        <SyncButton reload={reload} onStatus={setStatus} last={c0.synced_at} />
       </div>
       <h1 style={{ fontSize: 34, fontWeight: 700, letterSpacing: "-0.012em", lineHeight: 1.12, margin: "6px 0 0" }}>{greet}</h1>
       <div style={{ fontSize: 15, color: H.sub, marginTop: 4 }}>{summary}</div>
@@ -1666,6 +1985,9 @@ function Home({ data, reload, goTrain }) {
           </div>
         </div>
       </Card>
+
+      <ST>Wochenziele</ST>
+      <WeekGoals data={data} commit={commit} />
 
       <ST>Aktivität</ST>
       <div style={{ display: "flex", gap: 10 }}>
