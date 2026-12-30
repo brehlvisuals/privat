@@ -23,7 +23,10 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: "cover",
-  themeColor: "#000000",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f2f2f7" },
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+  ],
 };
 
 export default function RootLayout({
@@ -33,7 +36,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="de" className="antialiased">
-      <body style={{ background: "#000", margin: 0, fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" }}>
+      <body>
         {children}
         <SwRegister />
       </body>

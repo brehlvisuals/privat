@@ -5,28 +5,32 @@ import { createClient as createPlainClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 
 const H = {
-  bg: "#000000",
-  card: "#1C1C1E",
-  line: "rgba(84,84,88,0.45)",
-  text: "#FFFFFF",
-  sub: "rgba(235,235,245,0.6)",
-  blue: "#7D7AFF",
-  up: "#30D158",
-  down: "#FF453A",
+  text: "var(--text)",
+  sub: "var(--text-2)",
+  up: "var(--green-text)",
+  down: "var(--red)",
 };
 
 const input: React.CSSProperties = {
   width: "100%",
-  padding: "13px 14px",
-  borderRadius: 12,
-  border: "1px solid " + H.line,
-  background: "rgba(255,255,255,0.04)",
+  height: 50,
+  padding: "0 16px",
+  borderRadius: 14,
+  border: "none",
+  background: "var(--surface)",
+  boxShadow: "inset 0 0 0 0.5px var(--sep)",
   color: H.text,
-  fontSize: 15,
+  fontFamily: "inherit",
+  fontSize: 17,
   boxSizing: "border-box",
   outline: "none",
   marginBottom: 10,
 };
+const card: React.CSSProperties = { background: "var(--surface)", boxShadow: "var(--shadow)", borderRadius: 18, padding: 20, fontSize: 15, lineHeight: 1.5 };
+const btn = (off: boolean): React.CSSProperties => ({
+  width: "100%", height: 50, borderRadius: 14, border: "none", background: "var(--primary)", color: "var(--on-primary)",
+  fontFamily: "inherit", fontWeight: 600, fontSize: 17, opacity: off ? 0.35 : 1, cursor: off ? "default" : "pointer",
+});
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -97,9 +101,9 @@ export default function LoginPage() {
   };
 
   return (
-    <div style={{ minHeight: "100dvh", background: "#000", color: H.text, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif", padding: 20 }}>
+    <div style={{ minHeight: "100dvh", boxSizing: "border-box", background: "var(--bg)", color: H.text, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
       <div style={{ width: "100%", maxWidth: 360 }}>
-        <div style={{ fontSize: 34, fontWeight: 700, letterSpacing: "-0.012em" }}>Performance OS</div>
+        <div style={{ fontSize: 32, fontWeight: 700, letterSpacing: "-0.02em", lineHeight: 1.1 }}>Performance OS</div>
         <div style={{ fontSize: 15, color: H.sub, margin: "6px 0 26px" }}>Dein privates Training- & Ernährungs-Hub</div>
 
         {step === "check" ? (
@@ -110,20 +114,20 @@ export default function LoginPage() {
             <input type="email" name="email" value={email} readOnly aria-label="E-Mail" autoComplete="username" style={{ ...input, color: H.sub }} />
             <input type="password" name="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Neues Passwort (min. 6 Zeichen)" minLength={6} autoComplete="new-password" style={input} />
             <button type="submit" disabled={busy || pw.length < 6}
-              style={{ width: "100%", padding: 14, borderRadius: 13, border: "none", background: busy || pw.length < 6 ? H.card : H.blue, color: busy || pw.length < 6 ? H.sub : "#fff", fontWeight: 750, fontSize: 15, cursor: busy ? "default" : "pointer" }}>
+              style={btn(busy || pw.length < 6)}>
               {busy ? "…" : "Passwort speichern"}
             </button>
             {msg && <div role="alert" style={{ fontSize: 13, color: H.down, marginTop: 10, lineHeight: 1.5 }}>{msg}</div>}
           </form>
         ) : step === "done" ? (
-          <div style={{ background: H.card, border: "1px solid " + H.line, borderRadius: 16, padding: 20, fontSize: 14.5, lineHeight: 1.55 }}>
-            <div style={{ color: H.up, fontWeight: 750, marginBottom: 6 }}>Passwort gespeichert</div>
+          <div style={card}>
+            <div style={{ color: H.up, fontWeight: 600, marginBottom: 6 }}>Passwort gespeichert</div>
             Öffne jetzt die App auf deinem Home-Bildschirm und melde dich mit <b>{email}</b> und dem neuen Passwort an.
-            <a href="/" style={{ display: "block", marginTop: 14, color: H.blue, fontWeight: 650, textDecoration: "none" }}>Oder hier im Browser weiter</a>
+            <a href="/" style={{ display: "block", marginTop: 14, color: H.text, fontWeight: 600 }}>Oder hier im Browser weiter</a>
           </div>
         ) : sent ? (
-          <div style={{ background: H.card, border: "1px solid " + H.line, borderRadius: 16, padding: 20, fontSize: 14.5, lineHeight: 1.55 }}>
-            <div style={{ color: H.up, fontWeight: 750, marginBottom: 6 }}>Check deine Mails 📬</div>
+          <div style={card}>
+            <div style={{ color: H.up, fontWeight: 600, marginBottom: 6 }}>Check deine Mails 📬</div>
             Login-Link an <b>{email}</b> geschickt. Öffne ihn auf irgendeinem Gerät, danach legst du direkt ein neues Passwort fest.
           </div>
         ) : (
@@ -131,16 +135,16 @@ export default function LoginPage() {
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="E-Mail" autoComplete="username" style={input} />
             <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") login(); }} placeholder="Passwort" autoComplete="current-password" style={input} />
             <button onClick={login} disabled={busy || !email.trim() || !pw}
-              style={{ width: "100%", padding: 14, borderRadius: 13, border: "none", background: busy || !email.trim() || !pw ? H.card : H.blue, color: busy || !email.trim() || !pw ? H.sub : "#fff", fontWeight: 750, fontSize: 15, cursor: busy ? "default" : "pointer" }}>
+              style={btn(busy || !email.trim() || !pw)}>
               {busy ? "…" : "Anmelden"}
             </button>
             {msg && <div style={{ fontSize: 13, color: H.down, marginTop: 10, lineHeight: 1.5 }}>{msg}</div>}
-            <div style={{ height: 1, background: H.line, margin: "20px 0" }} />
+            <div style={{ height: 0.5, background: "var(--sep)", margin: "22px 0" }} />
             <button onClick={sendLink} disabled={busy || !email.trim()}
-              style={{ width: "100%", padding: 12, borderRadius: 12, border: "1px solid " + H.line, background: "transparent", color: H.text, fontWeight: 650, fontSize: 14, cursor: busy ? "default" : "pointer" }}>
+              style={{ ...btn(busy), opacity: 1, height: 48, fontSize: 15, background: "var(--surface)", color: H.text, boxShadow: "var(--shadow)" }}>
               Passwort vergessen? Link per Mail
             </button>
-            <div style={{ fontSize: 12, color: H.sub, marginTop: 14, lineHeight: 1.5 }}>
+            <div style={{ fontSize: 13, color: H.sub, marginTop: 14, lineHeight: 1.5 }}>
               Oben die E-Mail eintragen. Über den Link in der Mail legst du dann ein neues Passwort fest.
             </div>
           </>

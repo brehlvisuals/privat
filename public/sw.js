@@ -1,7 +1,7 @@
 // Performance OS — Service Worker
 // Strategie: Navigationen network-first (immer frische App, offline Fallback),
 // statische Assets cache-first. Bewusst schlank gehalten.
-const CACHE = "perfos-v6";
+const CACHE = "perfos-v7";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {

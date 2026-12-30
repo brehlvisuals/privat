@@ -1,10 +1,80 @@
+/* Farben wie in Content OS und Vokabeln OS; folgt dem Hell-/Dunkelmodus des Geräts. */
+:root {
+  --bg: #f2f2f7;
+  --surface: #ffffff;
+  --surface-2: #f4f4f7;
+  --text: #0b0b0f;
+  --text-2: rgba(60, 60, 67, 0.72);
+  --text-3: rgba(60, 60, 67, 0.56);
+  --sep: rgba(60, 60, 67, 0.13);
+  --track: rgba(118, 118, 128, 0.14);
+  --primary: #0b0b0f;
+  --on-primary: #ffffff;
+  --seg-on: #ffffff;
+  --data: #2f6fed;
+  --green: #22a447;
+  --green-text: #178038;
+  --orange: #e88a00;
+  --orange-text: #ab6000;
+  --red: #d92d23;
+  --violet: #8b3dff;
+  --cyan: #0b93c4;
+  --blur-bg: rgba(242, 242, 247, 0.82);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.04);
+  /* Knöpfe und Felder: auf dem grauen Grund weiß … */
+  --tone: var(--surface);
+  --tone-shadow: var(--shadow);
+  --field-line: var(--sep);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --surface: #1c1c1e;
+    --surface-2: #2c2c2e;
+    --text: #f5f5f7;
+    --text-2: rgba(235, 235, 245, 0.6);
+    --text-3: rgba(235, 235, 245, 0.46);
+    --sep: rgba(84, 84, 88, 0.55);
+    --track: rgba(118, 118, 128, 0.28);
+    --primary: #f5f5f7;
+    --on-primary: #0b0b0f;
+    --seg-on: #48484a;
+    --data: #5b8ff9;
+    --green: #32d158;
+    --green-text: #32d158;
+    --orange: #ff9f0a;
+    --orange-text: #ff9f0a;
+    --red: #ff453a;
+    --violet: #a56bff;
+    --cyan: #38bdf8;
+    --blur-bg: rgba(18, 18, 20, 0.82);
+    --shadow: none;
+  }
+}
+/* Aufklappfenster: dunkel eine Stufe heller, sonst verschwimmt die Kante mit dem Hintergrund. */
+@media (prefers-color-scheme: dark) {
+  .sheet {
+    --bg: #161618;
+    --surface: #242427;
+    --surface-2: #343438;
+    --tone: var(--surface);
+  }
+}
+/* … und in einer Karte hellgrau ohne Schatten. */
+.card {
+  --tone: var(--surface-2);
+  --tone-shadow: none;
+  --field-line: transparent;
+}
+
 html,
 body {
   margin: 0;
   padding: 0;
-  background: #0d0d10;
-  color: #f3f3f6;
-  font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
