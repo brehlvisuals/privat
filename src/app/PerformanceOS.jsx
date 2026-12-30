@@ -366,16 +366,16 @@ function prList(data) {
 }
 
 /* ================= SPLASH ================= */
-function Splash() {
+// Das P aus dem App-Symbol (5x7-Raster), Kästchen in Schreibrichtung: Stamm hoch, dann der Bogen.
+const SPLASH_P = [[0, 6], [0, 5], [0, 4], [0, 3], [0, 2], [0, 1], [0, 0], [1, 0], [2, 0], [3, 0], [4, 1], [4, 2], [3, 3], [2, 3], [1, 3]];
+// Bleibt stehen, bis die Daten da sind, und blendet erst dann aus: kein leerer Bildschirm bei langsamem Netz.
+function Splash({ leaving, done }) {
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 200, background: "#000", display: "grid", placeItems: "center", animation: "splashOut 1.65s ease forwards", pointerEvents: "none" }}>
+    <div onAnimationEnd={(e) => { if (e.target === e.currentTarget) done(); }} style={{ position: "fixed", inset: 0, zIndex: 200, background: "#000", display: "grid", placeItems: "center", animation: leaving ? "splashOut .6s ease forwards" : "none", pointerEvents: "none" }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 20 }}>
-        <div style={{ width: 100, height: 100, borderRadius: 28, background: "linear-gradient(140deg,#9A8CFF,#6E5CFF 55%,#4A38C4)", display: "grid", placeItems: "center", animation: "popIn .5s cubic-bezier(.32,.72,0,1) both" }}>
-          <svg width="66" height="66" viewBox="0 0 512 512">
-            <polyline points="118,338 210,262 296,306 392,168" fill="none" stroke="#fff" strokeWidth="34" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="430" strokeDashoffset="430" style={{ animation: "draw .95s .25s cubic-bezier(.65,0,.35,1) forwards" }} />
-            <circle cx="392" cy="168" r="27" fill="#fff" style={{ opacity: 0, animation: "popDot .45s 1s forwards" }} />
-          </svg>
-        </div>
+        <svg width="100" height="100" viewBox="0 0 14 14" shapeRendering="crispEdges" aria-hidden="true" style={{ borderRadius: 28, background: "#8b3dff", animation: "popIn .5s cubic-bezier(.32,.72,0,1) both" }}>
+          {SPLASH_P.map(([x, y], i) => <rect key={i} x={4.5 + x} y={3.5 + y} width="1" height="1" fill="#fff" style={{ opacity: 0, transformBox: "fill-box", transformOrigin: "center", animation: `popDot .16s ${(0.25 + i * 0.04).toFixed(2)}s ease-out forwards` }} />)}
+        </svg>
         <div style={{ fontSize: 22, fontWeight: 600, letterSpacing: "-0.01em", color: "#fff", animation: "popIn .5s .3s both" }}>Performance OS</div>
       </div>
     </div>
@@ -394,7 +394,8 @@ export default function App() {
   const [msgs, setMsgs] = useState([COACH_HELLO]);
   const [coachBusy, setCoachBusy] = useState(false);
   useEffect(() => { load().then(setData); }, []);
-  useEffect(() => { const t = setTimeout(() => setSplash(false), 1650); return () => clearTimeout(t); }, []);
+  const [drawn, setDrawn] = useState(false); // so lange braucht das P, bis es fertig gezeichnet ist
+  useEffect(() => { const t = setTimeout(() => setDrawn(true), 1050); return () => clearTimeout(t); }, []);
   // Laufendes Training lokal sichern, damit ein versehentliches App-Schließen es
   // nicht verliert — beim Start wiederherstellen, bei jeder Änderung speichern.
   const activeLoaded = useRef(false);
@@ -456,14 +457,14 @@ export default function App() {
       if (vv) vv.removeEventListener("resize", measure);
     };
   }, []);
-  if (!data) return <div style={{ background: H.bg, minHeight: "100dvh" }}>{splash && <Splash />}</div>;
+  if (!data) return <div style={{ background: H.bg, minHeight: "100dvh" }}><Style />{splash && <Splash />}</div>;
   const commit = (d) => { setData(d); persist(d); };
   const reload = () => load().then(setData);
 
   return (
     <div style={{ position: "relative", minHeight: "100dvh", background: H.bg, fontFamily: H.font, color: H.text }}>
       <Style />
-      {splash && <Splash />}
+      {splash && <Splash leaving={drawn} done={() => setSplash(false)} />}
       <div className="rotate-hint">📱 Bitte im Hochformat nutzen — Performance OS ist fürs Hochformat gebaut.</div>
       <div style={{ maxWidth: 460, margin: "0 auto", minHeight: "100dvh", position: "relative", display: "flex", flexDirection: "column" }}>
         <div id="appscroll" className="scroll" style={{ flex: 1, padding: "env(safe-area-inset-top) 0 calc(100px + env(safe-area-inset-bottom))" }}>
@@ -2184,8 +2185,7 @@ const Style = () => (<style>{`
   @keyframes rise{ from{opacity:0; transform:translateY(8px)} to{opacity:1; transform:none} }
   @keyframes popIn{ from{opacity:0; transform:scale(.9)} to{opacity:1; transform:scale(1)} }
   @keyframes popDot{ from{opacity:0; transform:scale(.4)} to{opacity:1; transform:scale(1)} }
-  @keyframes draw{ to{ stroke-dashoffset:0 } }
-  @keyframes splashOut{ 0%,62%{opacity:1} 100%{opacity:0} }
+  @keyframes splashOut{ to{opacity:0} }
   .typing i{ width:8px; height:8px; border-radius:4px; background:rgba(235,235,245,0.45); display:block; animation:typing 1.2s ease-in-out infinite; }
   .typing i:nth-child(2){ animation-delay:.15s } .typing i:nth-child(3){ animation-delay:.3s }
   @keyframes typing{ 0%,60%,100%{ opacity:.35; transform:none } 30%{ opacity:1; transform:translateY(-2px) } }
