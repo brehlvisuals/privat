@@ -134,7 +134,7 @@ const DKEYS = Object.keys(PDISC);
 
 /* ---------- seed + storage ---------- */
 const seed = () => ({
-  settings: { bmr: 1950, protein: 180, fat: 70, carbs: 460 },
+  settings: { bmr: 1950, protein: 180, fat: 70, carbs: 460, goalsV: 1 },
   exercises: [],
   workouts: [],
   context: {},
@@ -165,6 +165,12 @@ function migrate(d) {
   m.nutrition = nut;
   // Übungen ohne stabile id nachrüsten (sonst nicht editier-/löschbar).
   if (Array.isArray(m.exercises)) m.exercises = m.exercises.map((e) => (e && e.id ? e : { ...e, id: "x" + mkid() }));
+  // Einmalig das Monatsziel ergänzen. goalsV merkt sich das, damit ein gelöschtes Ziel gelöscht bleibt.
+  if (!((d.settings || {}).goalsV >= 1)) {
+    const wg = m.settings.weekGoals;
+    if (Array.isArray(wg) && !wg.some((g) => g.id === BACKYARD_GOAL.id)) m.settings.weekGoals = [...wg, { ...BACKYARD_GOAL }];
+    m.settings.goalsV = 1;
+  }
   return m;
 }
 
@@ -300,7 +306,7 @@ function buildCoachContext(data) {
     const wp = weekProgress(data, wk);
     if (wp.length) {
       L.push("\n== WOCHENZIELE (" + fmtRange(wk) + ", Stand heute) ==");
-      L.push(wp.map((it) => "- " + it.g.name + ": " + fmtGoal(it.val, it.g.unit) + " / " + fmtGoal(it.g.target, it.g.unit) + unitSfx(it.g.unit) + (it.hasLong ? " (lange Einheit " + num1(it.longBest || 0) + "/" + it.g.long + " km)" : "") + (it.done ? " ✓ erreicht" : "")).join("\n"));
+      L.push(wp.map((it) => "- " + it.g.name + (isMonthly(it.g) ? " (Monatsziel " + monthName(it.range.start) + ")" : "") + ": " + fmtGoal(it.val, it.g.unit) + " / " + fmtGoal(it.g.target, it.g.unit) + unitSfx(it.g.unit) + (it.hasLong ? " (lange Einheit " + num1(it.longBest || 0) + "/" + it.g.long + " km)" : "") + (it.done ? " ✓ erreicht" : "")).join("\n"));
     }
     const acts = ((data.coros || {}).activities || []).filter((a) => a.date >= addDays(todayL(), -13));
     if (acts.length) { L.push("COROS-Einheiten letzte 14 Tage:"); L.push(acts.map((a) => a.date + " " + a.type + (a.km != null ? " " + a.km + " km" : "") + " " + Math.round(a.min) + " min" + (a.hr ? " Ø" + a.hr + " bpm" : "") + (a.sport === "run" && isTempo(a, data) ? " [Tempo]" : "")).join("\n")); }
@@ -1648,6 +1654,8 @@ const GOAL_SRC = {
   manual: { l: "Manuell abhaken", units: ["x", "h"] },
 };
 const UNIT_L = { km: "km", h: "Std.", x: "Einheiten" };
+// per: "month" = Ziel zählt den ganzen Kalendermonat, sonst Mo–So.
+const BACKYARD_GOAL = { id: "g_backyard", name: "Backyard-Simulation", src: "manual", unit: "x", target: 1, per: "month", note: "4–6 × 6,7 km, statt langem Lauf" };
 const DEFAULT_GOALS = [
   { id: "g_bike", name: "Rad", src: "bike", unit: "km", target: 120, long: 70 },
   { id: "g_run", name: "Laufen", src: "run", unit: "km", target: 50, long: 21 },
@@ -1658,6 +1666,7 @@ const DEFAULT_GOALS = [
   { id: "g_home", name: "Home Workout", src: "manual", unit: "x", target: 2, note: "20–30 min" },
   { id: "g_legs", name: "Gym Legs", src: "legs", unit: "x", target: 1 },
   { id: "g_upper", name: "Gym Oberkörper", src: "upper", unit: "x", target: 2 },
+  BACKYARD_GOAL,
 ];
 const goalsOf = (data) => (data.settings && Array.isArray(data.settings.weekGoals) ? data.settings.weekGoals : DEFAULT_GOALS);
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -1665,6 +1674,11 @@ const ymdL = (d) => d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(
 const todayL = () => ymdL(new Date());
 const addDays = (ds, n) => { const d = new Date(ds + "T12:00:00"); d.setDate(d.getDate() + n); return ymdL(d); };
 const weekOf = (ds) => { const d = new Date(ds + "T12:00:00"); const start = addDays(ds, -((d.getDay() + 6) % 7)); return { start, end: addDays(start, 6) }; };
+const monthOf = (ds) => { const [y, m] = ds.split("-").map(Number); return { start: y + "-" + pad2(m) + "-01", end: y + "-" + pad2(m) + "-" + pad2(new Date(y, m, 0).getDate()) }; };
+const monthName = (ds) => new Date(ds + "T12:00:00").toLocaleDateString("de-DE", { month: "long" });
+const isMonthly = (g) => g.per === "month";
+// Zeitraum eines Ziels. Monatsziele: laufende Woche → heutiger Monat, sonst der Monat, in dem die Wochenmitte liegt.
+const rangeOf = (g, wk) => { if (!isMonthly(g)) return wk; const t = todayL(); return monthOf(t >= wk.start && t <= wk.end ? t : addDays(wk.start, 3)); };
 const WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const wdLabel = (ds) => { const d = new Date(ds + "T12:00:00"); return WD[(d.getDay() + 6) % 7] + " " + d.getDate() + "." + (d.getMonth() + 1) + "."; };
 const fmtRange = (w) => { const a = new Date(w.start + "T12:00:00"), b = new Date(w.end + "T12:00:00"); return a.getDate() + "." + (a.getMonth() !== b.getMonth() ? a.getMonth() + 1 + "." : "") + " – " + b.getDate() + "." + (b.getMonth() + 1) + "."; };
@@ -1698,11 +1712,15 @@ const bricksOf = (acts) => {
 const isLegs = (w) => /leg|bein|lower|unterk/i.test(w.name || "");
 
 function weekProgress(data, wk) {
-  const acts = ((data.coros || {}).activities || []).filter((a) => a.date >= wk.start && a.date <= wk.end);
-  const wos = (data.workouts || []).filter((w) => w.date >= wk.start && w.date <= wk.end);
-  const logs = (data.weekLog || []).filter((l) => l.date >= wk.start && l.date <= wk.end);
-  const bricks = bricksOf(acts);
+  const pick = (r) => {
+    const inR = (x) => x.date >= r.start && x.date <= r.end;
+    const acts = ((data.coros || {}).activities || []).filter(inR);
+    return { acts, wos: (data.workouts || []).filter(inR), logs: (data.weekLog || []).filter(inR), bricks: bricksOf(acts) };
+  };
+  const week = pick(wk);
   return goalsOf(data).map((g) => {
+    const range = rangeOf(g, wk);
+    const { acts, wos, logs, bricks } = isMonthly(g) ? pick(range) : week;
     const per = (a) => (g.unit === "km" ? a.km || 0 : g.unit === "h" ? (a.min || 0) / 60 : 1);
     let list = [];
     if (g.src === "run" || g.src === "bike" || g.src === "swim") list = acts.filter((a) => a.sport === g.src).map((a) => ({ kind: "act", a, date: a.date, v: per(a) }));
@@ -1717,15 +1735,15 @@ function weekProgress(data, wk) {
     const longOk = !hasLong || longBest >= g.long;
     // „Erreicht" am angezeigten (gerundeten) Wert messen — 1:59:43 h zeigt 2:00 und zählt dann auch.
     const shown = g.unit === "h" ? Math.round(val * 60) / 60 : g.unit === "km" ? Math.round(val * 10) / 10 : Math.round(val);
-    return { g, list, val, longBest, longOk, hasLong, done: g.target > 0 && shown >= g.target - 1e-9 && longOk };
+    return { g, range, list, val, longBest, longOk, hasLong, done: g.target > 0 && shown >= g.target - 1e-9 && longOk };
   });
 }
 
 // Eine Ziel-Zeile: Name, Fortschritt „x / y", Balken; optional Schnell-Abhaken (+).
 function GoalRow({ it, onAdd, onClick, last }) {
-  const { g, val, done, longBest, longOk, hasLong } = it;
+  const { g, range, val, done, longBest, longOk, hasLong } = it;
   const pct = g.target ? Math.min(100, (val / g.target) * 100) : 0;
-  const sub = [hasLong ? "Lang: " + num1(longBest || 0) + " / " + g.long + " km" + (longOk ? " ✓" : "") : null, g.note || null].filter(Boolean).join(" · ");
+  const sub = [isMonthly(g) ? "Monatsziel " + monthName(range.start) : null, hasLong ? "Lang: " + num1(longBest || 0) + " / " + g.long + " km" + (longOk ? " ✓" : "") : null, g.note || null].filter(Boolean).join(" · ");
   return (
     <div onClick={onClick} style={{ padding: "11px 0", borderBottom: last ? "none" : "0.5px solid " + H.line, cursor: onClick ? "pointer" : "default" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 7 }}>
@@ -1755,7 +1773,8 @@ function WeekGoals({ data, commit }) {
   const [open, setOpen] = useState(false);
   const t = todayL(), wk = weekOf(t);
   const items = weekProgress(data, wk);
-  const done = items.filter((i) => i.done).length;
+  const weekly = items.filter((i) => !isMonthly(i.g)); // Monatsziele zählen nicht in „x von y" der Woche
+  const done = weekly.filter((i) => i.done).length;
   const left = Math.round((new Date(wk.end + "T12:00:00") - new Date(t + "T12:00:00")) / 864e5);
   const quick = (g) => commit({ ...data, weekLog: [...(data.weekLog || []), { id: mkid(), g: g.id, date: t, v: 1 }] });
   return (
@@ -1763,7 +1782,7 @@ function WeekGoals({ data, commit }) {
       <Card style={{ padding: "12px 16px 6px" }}>
         <div onClick={() => setOpen(true)} className="press" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", paddingBottom: 4 }}>
           <div style={{ flex: 1, fontSize: 13, color: H.sub, fontWeight: 600 }}>
-            <span style={{ color: done === items.length && items.length ? H.upT : H.text }}>{done} von {items.length} erreicht</span> · {left === 0 ? "letzter Tag" : "noch " + left + " Tag" + (left === 1 ? "" : "e")}
+            <span style={{ color: done === weekly.length && weekly.length ? H.upT : H.text }}>{done} von {weekly.length} erreicht</span> · {left === 0 ? "letzter Tag" : "noch " + left + " Tag" + (left === 1 ? "" : "e")}
           </div>
           <span style={{ fontSize: 13, color: H.sub, fontWeight: 600, display: "inline-flex", alignItems: "center" }}>Details<ChevronRight size={15} /></span>
         </div>
@@ -1784,7 +1803,8 @@ function WeekSheet({ data, commit, close }) {
   const wk = { start: ws, end: addDays(ws, 6) };
   const isCur = ws === weekOf(todayL()).start;
   const items = weekProgress(data, wk);
-  const done = items.filter((i) => i.done).length;
+  const weekly = items.filter((i) => !isMonthly(i.g));
+  const done = weekly.filter((i) => i.done).length;
   const delLog = (id) => commit({ ...data, weekLog: (data.weekLog || []).filter((l) => l.id !== id) });
   const toggleTempo = (a) => commit({ ...data, tempoMarks: { ...(data.tempoMarks || {}), [a.id]: !isTempo(a, data) } });
 
@@ -1828,7 +1848,7 @@ function WeekSheet({ data, commit, close }) {
         <button onClick={() => setWs(addDays(ws, -7))} className="press" aria-label="Vorherige Woche" style={navBtn}><ChevronLeft size={20} /></button>
         <div style={{ textAlign: "center" }}>
           <div style={{ fontSize: 16, fontWeight: 600 }}>{isCur ? "Diese Woche" : fmtRange(wk)}</div>
-          <div style={{ fontSize: 13, color: done === items.length && items.length ? H.upT : H.sub }}>{isCur ? fmtRange(wk) + " · " : ""}{done} von {items.length} erreicht</div>
+          <div style={{ fontSize: 13, color: done === weekly.length && weekly.length ? H.upT : H.sub }}>{isCur ? fmtRange(wk) + " · " : ""}{done} von {weekly.length} erreicht</div>
         </div>
         <button onClick={() => !isCur && setWs(addDays(ws, 7))} className="press" aria-label="Nächste Woche" style={{ ...navBtn, opacity: isCur ? 0.3 : 1 }}><ChevronRight size={20} /></button>
       </div>
@@ -1838,12 +1858,12 @@ function WeekSheet({ data, commit, close }) {
             <GoalRow it={it} last />
             {it.list.map((x) => entryLine(x, it.g))}
             {adding === it.g.id
-              ? <AddEntry goal={it.g} wk={wk} onAdd={(e) => { commit({ ...data, weekLog: [...(data.weekLog || []), { id: mkid(), g: it.g.id, ...e }] }); setAdding(null); }} cancel={() => setAdding(null)} />
+              ? <AddEntry goal={it.g} wk={it.range} onAdd={(e) => { commit({ ...data, weekLog: [...(data.weekLog || []), { id: mkid(), g: it.g.id, ...e }] }); setAdding(null); }} cancel={() => setAdding(null)} />
               : <button onClick={() => setAdding(it.g.id)} className="press" style={{ all: "unset", cursor: "pointer", display: "block", padding: "8px 0 2px", fontSize: 14, fontWeight: 600, color: H.text }}>+ Manuell eintragen</button>}
           </Card>
         ))}
         <div style={{ fontSize: 12.5, color: H.faint, lineHeight: 1.45, margin: "6px 4px 14px" }}>
-          Rad, Laufen, Schwimmen, Brick und Tempo kommen automatisch aus COROS (beim Öffnen der App bzw. per Sync). Brick = Lauf startet max. 30 min nach dem Rad. Tempo erkennt die App am Namen („Tempo", „Intervall" …) oder an Pace/Puls nahe der Schwelle — sonst beim Lauf auf „Tempo?" tippen. Gym zählt aus deinem Trainings-Log (Name mit „Leg"/„Bein" = Beine).
+          Rad, Laufen, Schwimmen, Brick und Tempo kommen automatisch aus COROS (beim Öffnen der App bzw. per Sync). Brick = Lauf startet max. 30 min nach dem Rad. Tempo erkennt die App am Namen („Tempo", „Intervall" …) oder an Pace/Puls nahe der Schwelle — sonst beim Lauf auf „Tempo?" tippen. Monatsziele starten am 1. des Monats neu. Gym zählt aus deinem Trainings-Log (Name mit „Leg"/„Bein" = Beine).
         </div>
         <button onClick={() => setEdit(true)} style={{ ...primaryBtn, background: H.bg2, boxShadow: H.btnShadow, color: H.text, marginBottom: 8 }}>Ziele bearbeiten</button>
       </div>
@@ -1851,14 +1871,15 @@ function WeekSheet({ data, commit, close }) {
   );
 }
 
-// Manueller Eintrag: Tag der Woche + (bei km/h) Menge.
+// Manueller Eintrag: Tag der Woche (bzw. des Monats) + (bei km/h) Menge.
 function AddEntry({ goal, wk, onAdd, cancel }) {
   const t = todayL();
   const [date, setDate] = useState(t >= wk.start && t <= wk.end ? t : wk.end);
   const [v, setV] = useState("");
   const needsV = goal.unit !== "x";
   const val = needsV ? parseNum(v) : 1;
-  const days = Array.from({ length: 7 }, (_, i) => addDays(wk.start, i)).filter((d) => d <= t);
+  const days = [];
+  for (let d = wk.start; d <= wk.end && d <= t; d = addDays(d, 1)) days.push(d);
   return (
     <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 0 4px", borderTop: "0.5px solid " + H.line }}>
       <select value={date} onChange={(e) => setDate(e.target.value)} className="sel" style={{ ...sheetInput, width: "auto", flex: needsV ? "0 0 auto" : 1, padding: "8px 28px 8px 12px", fontSize: 15 }}>
@@ -1882,6 +1903,7 @@ function GoalEditor({ goals, onSave }) {
     const out = { id: g.id, name: g.name.trim(), src: g.src, unit: g.unit, target: parseNum(g.target) || 0 };
     const lg = parseNum(g.long); if (lg && g.unit === "km" && GOAL_SRC[g.src] && GOAL_SRC[g.src].long) out.long = lg;
     if (g.note && g.note.trim()) out.note = g.note.trim();
+    if (isMonthly(g)) out.per = "month";
     return out;
   }));
   const small = { ...sheetInput, padding: "9px 11px", fontSize: 15 };
@@ -1903,8 +1925,9 @@ function GoalEditor({ goals, onSave }) {
                 <input value={g.target} onChange={(e) => upd(i, { target: e.target.value })} inputMode="decimal" style={{ ...small, width: 74, flexShrink: 0, textAlign: "center" }} />
                 {s.units.length > 1
                   ? <div style={{ flex: 1, minWidth: 0, marginBottom: -16 }}><Segmented value={g.unit} onChange={(u) => upd(i, { unit: u })} items={s.units.map((u) => [u, UNIT_L[u]])} /></div>
-                  : <span style={{ fontSize: 14, color: H.sub }}>{UNIT_L[g.unit]} / Woche</span>}
+                  : <span style={{ fontSize: 14, color: H.sub }}>{UNIT_L[g.unit]}</span>}
               </div>
+              <div style={{ display: "grid", marginTop: 8, marginBottom: -16 }}><Segmented value={isMonthly(g) ? "month" : "week"} onChange={(v) => upd(i, { per: v === "month" ? "month" : undefined })} items={[["week", "Pro Woche"], ["month", "Pro Monat"]]} /></div>
               {s.long && g.unit === "km" && (
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8 }}>
                   <span style={{ fontSize: 14, color: H.sub, flexShrink: 0 }}>davon 1× lang ab</span>
